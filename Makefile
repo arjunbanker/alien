@@ -2143,8 +2143,8 @@ bootstrap: build src/xa_compiler_all.aln $(COMPILER_MAIN)
 		cp -- "$(BOOTSTRAP_OBJ)" "$$s0d/stage1.o"; \
 	else \
 		$(CC) -O2 -std=c11 -Wall -Wextra -o "$$s0d/stage0_vm" tools/bootstrap/stage0_vm.c -lm; \
-		echo "[Stage-0] compiling src/xa_compiler_all.aln + $(COMPILER_MAIN) to an arm64 Mach-O object in the C VM..."; \
-		"$$s0d/stage0_vm" src/xa_compiler_all.aln "(xa-compile-air-obj-opts (xa-obj-read-forms-loop (list \"src/xa_compiler_all.aln\" \"$(COMPILER_MAIN)\") nil) \"aarch64-apple-darwin\" \"$$s0d/stage1.o\" nil \"\" nil nil \"$(MACOS_MINOS)\" nil \"all\" t $(if $(filter -O2,$(DARWIN_COMPILER_OPT)),t,nil) nil nil 4194304)" > /dev/null; \
+		echo "[Stage-0] compiling src/xa_compiler_all.aln + $(COMPILER_MAIN) to an arm64 Mach-O object in the C VM (slow; progress every $${ALIEN_HEARTBEAT_SECS:-30}s)..."; \
+		sh tools/bootstrap/heartbeat.sh Stage-0 "$$s0d/stage0_vm" src/xa_compiler_all.aln "(xa-compile-air-obj-opts (xa-obj-read-forms-loop (list \"src/xa_compiler_all.aln\" \"$(COMPILER_MAIN)\") nil) \"aarch64-apple-darwin\" \"$$s0d/stage1.o\" nil \"\" nil nil \"$(MACOS_MINOS)\" nil \"all\" t $(if $(filter -O2,$(DARWIN_COMPILER_OPT)),t,nil) nil nil 4194304)" > /dev/null; \
 	fi; \
 	$(DARWIN_LINK) "$$s0d/stage1.o" -o build/alien-bootstrap $(DARWIN_LDFLAGS); \
 	echo "[OK] build/alien-bootstrap ($$(wc -c < build/alien-bootstrap | tr -d ' ') B)"; \
@@ -2156,7 +2156,8 @@ bootstrap: build src/xa_compiler_all.aln
 	@set -eu; s0d=$$(mktemp -d build/.stage0.XXXXXX); \
 	trap 'rm -rf -- "$$s0d"' EXIT; trap 'exit 1' HUP INT TERM; \
 	PATH="$$HOME/.local/bin:$$PATH" $(CC) -O2 -std=c11 -Wall -Wextra -o "$$s0d/stage0_vm" tools/bootstrap/stage0_vm.c -lm; \
-	"$$s0d/stage0_vm" --bootstrap src/xa_compiler_all.aln build/alien-compiler
+	echo "[Stage-0] compiling src/xa_compiler_all.aln to build/alien-compiler in the C VM (slow; progress every $${ALIEN_HEARTBEAT_SECS:-30}s)..."; \
+	sh tools/bootstrap/heartbeat.sh Stage-0 "$$s0d/stage0_vm" --bootstrap src/xa_compiler_all.aln build/alien-compiler
 	$(MAKE) NO_CACHE=1 COMPILER=build/alien-compiler tools
 endif
 

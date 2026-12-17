@@ -618,6 +618,11 @@ make test
 - *Stage 2 is compiled by Stage 1, and Stage 3 is compiled by Stage 2.*
 - *Stage 2 and Stage 3 are byte-identical, proving deterministic, self-consistent self-hosting.*
 
+The Stage-0 step interprets the whole compiler in a small C VM, so it is the slowest part of the bootstrap and can run for a long time with no other output. It prints a progress line with elapsed time and resident memory every 30 seconds:
+
+- **Progress interval:** set `ALIEN_HEARTBEAT_SECS` (for example `make bootstrap ALIEN_HEARTBEAT_SECS=10`), or `0` to turn the progress lines off.
+- **Still working:** the elapsed time keeps rising and the memory figure changes between lines. Leave it running.
+
 ### Everyday Commands
 
 ```bash
