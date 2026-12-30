@@ -44,15 +44,10 @@
 (def- drain ((hs (list i64)) (n i64)) -> (list i64)
   (if (or (null hs) (fx<= n 0)) hs (progn (secret-slot-wipe! (car hs)) (drain (cdr hs) (fx- n 1)))))
 
-;; Number of the newest key slot so far: slots are numbered in the order of their creation. Needs one free slot.
-(def- slot-mark () -> i64
-  (let ((h (secret-slot-from-bytes "mark"))) (secret-slot-wipe! h) (fxshr h 12)))
-
-;; Number of live key slots among those created after mark g and up to mark end. A slot's handle is its number and its place.
-(def- live-since ((g i64) (end i64) (place i64) (n i64)) -> i64
-  (cond ((fx> g end) n)
-        ((fx>= place 4096) (live-since (fx+ g 1) end 0 n))
-        (t (live-since g end (fx+ place 1) (if (secret-slot-live-p (fx+ (fxshl g 12) place)) (fx+ n 1) n)))))
+;; Number of free key slots: takes them all, then gives them back. Counting is one pass over the table, however many slots a
+;; case created.
+(def- free-now () -> i64 !try
+  (let* ((hs (fill nil)) (n (length hs))) (progn (drain hs n) n)))
 
 ;; Number of open file descriptors.
 (def- open-fds () -> i64 !fs-ro (length (sys-readdir "/proc/self/fd")))
@@ -106,15 +101,15 @@
 (def- sees-end ((fd i64)) -> bool !io
   (let ((r (net/acr-tcp-read-opt fd 65536 5000))) (cond ((null r) nil) ((equal r "") t) (t (sees-end fd)))))
 
-;; What a case must leave as it found it: the number of open descriptors, and no live key slot newer than mark.
-(struct Held (fds i64) (mark i64))
-(def- held-now () -> Held !fs-ro (make-held (open-fds) (slot-mark)))
+;; What a case must leave as it found it: the number of open descriptors and of free key slots.
+(struct Held (fds i64) (free i64))
+(def- held-now () -> Held (!fs-ro !try) (make-held (open-fds) (free-now)))
 
-;; Number of live key slots created since h0.
-(def- slots-now ((h0 Held)) -> i64 (live-since (fx+ (held-mark h0) 1) (slot-mark) 0 0))
+;; Number of key slots taken since h0 and still live.
+(def- slots-now ((h0 Held)) -> i64 !try (fx- (held-free h0) (free-now)))
 
 ;; Require that a case left everything as at h0. A descriptor may take a moment to go.
-(def- same ((h0 Held) (what str)) -> bool (!fs-ro !actors)
+(def- same ((h0 Held) (what str)) -> bool (!fs-ro !actors !try)
   (let ((n (settle-fds (held-fds h0) 250)) (k (slots-now h0)))
     (check (fx= n (held-fds h0)) (cat what ": descriptors " (str (held-fds h0)) ", then " (str n)))
     (check (fx= k 0) (cat what ": key slots left " (str k)))))
@@ -131,7 +126,7 @@
              (let ((fd (need (net/acr-tcp-accept-opt (env-lfd e) 10000) "accepted socket")))
                (send me (make-done (outcome (lambda () (tls/acr-tls-accept-fd fd (env-cert e) (env-key e) 10000))) nil)))) nil)
     (let* ((co (outcome (lambda () (dial e)))) (so (recv-match ((Done w _) w) ((:after 15000) "no answer"))))
-      (drain held 4096)
+      (drain held (length held))
       (check (and (equal co "raised") (equal so "raised")) (cat what ": client " co ", server " so))
       (same h0 what)
       1)))
@@ -176,7 +171,7 @@
          (c0 (if srv (ends-srv p) (ends-cli p))) (q0 (if srv (ends-cli p) (ends-srv p)))
          (cq (cond ((eq op 'read) (cons c0 (need (tls/acr-tls-key-update q0 nil) "peer's update"))) (wiped (cons c0 q0)) (t (owing c0 q0))))
          (c (car cq)) (_w (if wiped (tls/acr-tls-scrub c) c)) (held (if wiped nil (drain (fill nil) free))) (got (run-op op c)))
-    (drain held 4096)
+    (drain held (length held))
     (check (equal got "raised") (cat what ": " got))
     (released h0 c (cdr cq) what)))
 
@@ -199,7 +194,7 @@
          (got (outcome (lambda () -> (? (pair tls/TLSConnection (? str)))
                          (tls/acr-tls-read-duplex rx 5000
                            (lambda () (progn (if (fx= how 3) (tls/acr-tls-close tx) nil) (if (fx< how 2) t (error "callback")))))))))
-    (drain held 4096)
+    (drain held (length held))
     (check (equal got "raised") (cat what ": " got))
     (check (fx= (slots-now h0) (if (fx< how 3) 6 4)) (cat what ": the reader's keys are left, live " (str (slots-now h0))))
     (cond
@@ -254,7 +249,7 @@
     (spawn (lambda () (send me (make-done (if (null (tls/acr-tls-read-duplex rx -1 (lambda () t))) "nil" "ok") nil))) nil)
     (pause 100)
     (let* ((held (fill nil)) (got (run-op 'update tx)))
-      (drain held 4096)
+      (drain held (length held))
       (check (equal got "raised") (cat what ": " got)))
     (check (equal (recv-match ((Done w _) w) ((:after 5000) "still waiting")) "nil") (cat what ": the reader's wait ends"))
     (tls/acr-tls-close (ends-srv p))
@@ -573,7 +568,7 @@
 
 ;; Wait up to tries x 20 ms until a case has left the descriptors and key slots it found. A stream gate learns
 ;; that its connection actor ended a moment after the client sees the socket close, so this gives it that moment.
-(def- same-soon ((h0 Held) (what str) (tries i64)) -> bool (!fs-ro !actors)
+(def- same-soon ((h0 Held) (what str) (tries i64)) -> bool (!fs-ro !actors !try)
   (if (or (and (fx= (open-fds) (held-fds h0)) (fx= (slots-now h0) 0)) (fx<= tries 0))
     (same h0 what)
     (progn (pause 20) (same-soon h0 what (fx- tries 1)))))
@@ -667,7 +662,7 @@
     (car rd)))
 
 ;; True once n key slots created since h0 are in use, waiting up to tries x 20 ms for that.
-(def- slots-soon ((h0 Held) (n i64) (tries i64)) -> bool !actors
+(def- slots-soon ((h0 Held) (n i64) (tries i64)) -> bool (!actors !try)
   (cond ((fx= (slots-now h0) n) t) ((fx<= tries 0) nil) (t (pause 20) (slots-soon h0 n (fx- tries 1)))))
 
 ;; n idle keep-alive clients on port, as a list.
@@ -679,7 +674,7 @@
   (if (null cs) n (close-many (cdr cs) (fx+ n (if (tls/acr-tls-close (car cs)) 1 0)))))
 
 ;; The cases both HTTPS servers share, each leaving no descriptor or key slot behind.
-(def- web-server-cases ((e Env) (port i64) (h0 Held) (name str)) -> i64 (!io !fs-ro !actors)
+(def- web-server-cases ((e Env) (port i64) (h0 Held) (name str)) -> i64 (!io !fs-ro !actors !try)
   (check (web-ok-p (web-ask e port (web-get "/")) "ok") (cat name ": answer")) (same-soon h0 (cat name ": answer") 250)
   (check (web-bad e port 6) (cat name ": handler raises, no record follows"))
   (same-soon h0 (cat name ": handler raises") 250)
@@ -746,14 +741,14 @@
       (t (http/acr-http-text 200 "ok")))))
 
 ;; One streamed case: the client keeps the records sent before the end, and nothing is left behind.
-(def- web-stream-case ((e Env) (port i64) (h0 Held) (path str) (want str) (absent str)) -> i64 (!io !fs-ro !actors)
+(def- web-stream-case ((e Env) (port i64) (h0 Held) (path str) (want str) (absent str)) -> i64 (!io !fs-ro !actors !try)
   (let ((wire (web-ask e port (web-get path))) (what (cat "acr_https " path)))
     (check (and (fx>= (string-find wire want 0) 0) (fx< (string-find wire absent 0) 0)) (cat what ": wire " wire))
     (same-soon h0 what 250)
     1))
 
 ;; acr-https-serve: the shared cases, plus streams whose state only the stream gate knows.
-(def- acr-https-cases ((e Env)) -> i64 (!io !fs-ro !actors)
+(def- acr-https-cases ((e Env)) -> i64 (!io !fs-ro !actors !try)
   (let* ((srv (http/acr-https-serve-opts 0 (lambda ((req http/HttpReq)) -> http/HttpHandlerOut (web-handler req))
                 (env-cert e) (env-key e) (map ':accept-poll-ms 50 ':read-timeout-ms 4000 ':write-timeout-ms 4000)))
          (port (http/acr-http-port srv)) (h0 (held-now))
@@ -839,7 +834,7 @@
 
 ;; 16 idle acr_https keep-alive connections: closing sockets first and draining lets every actor wipe
 ;; its own keys, which an immediate kill would skip.
-(def- acr-https-idle-many ((e Env)) -> i64 (!io !fs-ro !actors)
+(def- acr-https-idle-many ((e Env)) -> i64 (!io !fs-ro !actors !try)
   (let* ((srv (http/acr-https-serve-opts 0 (lambda ((req http/HttpReq)) -> http/HttpHandlerOut (web-handler req))
                 (env-cert e) (env-key e) (map ':accept-poll-ms 50 ':read-timeout-ms 4000 ':write-timeout-ms 4000)))
          (port (http/acr-http-port srv)) (h0 (held-now)) (cs (web-idle-many e port 16 nil)))
@@ -958,9 +953,11 @@
     (let ((t0 (net/acr-monotonic-ns)))
       (tsplit/tls-web-server-stop srv)
       (tls/acr-tls-close idle) (tls/acr-tls-close bc1)
-      (check (slots-soon h0 0 250) "legacy idle+busy: no key is left")
+      ;; Counting takes a while itself, so wait out the 600 ms limit and count once.
       (let ((elapsed (fx/ (fx- (net/acr-monotonic-ns) t0) 1000000)))
         (check (fx< elapsed 600) (cat "legacy idle+busy stop took " (str elapsed) " ms"))
+        (pause (fx- 600 elapsed))
+        (check (fx= (slots-now h0) 0) "legacy idle+busy: no key is left after 600 ms")
         1))))
 
 ;; A slow handshake beside an idle HTTP/1.1 connection under legacy stop: the handshake survives the
@@ -1018,10 +1015,11 @@
 
 ;; A late HTTP/1.1 connection arriving while draining is not admitted and leaves no keys.
 (def- tls-split-late-h1 ((e Env)) -> i64 (!io !fs-ro !actors !try)
-  (let* ((srv (match (tsplit/tls-web-server-start 0 1 (env-cert e) (env-key e)
+  (let* ((h0 (held-now)) ; counted first: the stop below must begin right after the start
+         (srv (match (tsplit/tls-web-server-start 0 1 (env-cert e) (env-key e)
                        (lambda ((req wt/WebReq) (_env wt/ReqEnv)) -> wt/WebResp (wt/resp-text 200 "ok")))
                 ((res/Ok s) s) ((res/Err m) (error (cat "tls_socket_leak_test FAIL: tls_split late-h1 start: " m)))))
-         (h0 (held-now)) ((me (pid (pid sym))) (self)) ((out (pid bool)) (self))
+         ((me (pid (pid sym))) (self)) ((out (pid bool)) (self))
          (lp (need (net/acr-tcp-listen-opt 0) "relay listener")))
     (spawn (lambda () (send out (tsplit/tls-web-server-stop-deadline srv (fx+ (net/acr-monotonic-ns) 3000000000)))) nil)
     (pause 100)
@@ -1042,7 +1040,7 @@
 
 ;; Late gate done after a KeyUpdate: a 5 ms write timeout plus a supervisor backlog on the same gate
 ;; keeps the gate draining when the close times out; dropping that late done would keep its keys.
-(def- acr-late-backlog ((e Env)) -> i64 (!io !fs-ro !actors)
+(def- acr-late-backlog ((e Env)) -> i64 (!io !fs-ro !actors !try)
   (let* ((srv (http/acr-https-serve-opts 0 (lambda ((req http/HttpReq)) -> http/HttpHandlerOut (web-handler req))
                 (env-cert e) (env-key e) (map ':accept-poll-ms 50 ':read-timeout-ms 4000 ':write-timeout-ms 5)))
          (port (http/acr-http-port srv)) (h0 (held-now))

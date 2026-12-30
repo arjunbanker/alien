@@ -36,7 +36,10 @@
   (struct WsServer (lfd i64) (port i64) (sup (pid sup/SupCtl)) (reaper (pid WsReaperMsg)))
 
   ;; Replies an actor owning a WsConn receives from its writer and reader actors.
-  (type WsConnReply (or WsWriterReply WsReaderReply))
+  (type WsConnReply (or WsWriterReply WsReaderReply WsUpReply))
+
+  ;; Outcome of the short-lived actor that ran the TLS handshake and Upgrade; nil on failure.
+  (data WsUpReply (WsUpgraded (conn (? WsConn))))
 
   ;; Messages sent to a connection's dedicated writer actor.
   (data WsWriterCmd
@@ -1137,19 +1140,25 @@
         (let ((tls-conn (tls/acr-tls-connect-ca host port sni ca-pem-or-path)))
           (if (null tls-conn) nil (wss-client-upgrade tls-conn host port req-path opts))))))
 
+  ;; Run the TLS handshake and WS upgrade in an actor that then exits, so an idle connection keeps none of that heap.
+  (def- wss-handshake-actor ((cfd i64) (cert-der str) (priv-seed str) (opts WsOpts)
+                             (owner (pid WsConnReply))) -> bool (!io !fs-ro !actors)
+    (let* ((rd-tmo (wsopts-read-timeout-ms opts))
+           (tls-conn (tls/acr-tls-accept-fd cfd cert-der priv-seed (if (fx> rd-tmo 0) rd-tmo 15000))))
+      (send owner (WsUpgraded (if (null tls-conn) nil (wss-upgrade-impl tls-conn opts owner)))) t))
+
   ;; Per-connection WSS green actor: runs TLS handshake, WS upgrade, handler, and cleanup.
   (def- (wss-conn-actor r !e) ((cfd i64) (cert-der str) (priv-seed str)
                                (handler (fn (WsConn) r !e)) (opts WsOpts)
                                (reaper (pid WsReaperMsg))) -> sym (!io !fs-ro !actors !e)
-    (let* ((rd-tmo (wsopts-read-timeout-ms opts))
-           (tls-conn (tls/acr-tls-accept-fd cfd cert-der priv-seed (if (fx> rd-tmo 0) rd-tmo 15000))))
-      (if (null tls-conn)
-        (progn (send reaper (WsReaperClosed (self))) 'bad-handshake)
-        (let ((ws-conn (wss-upgrade-impl tls-conn opts (self))))
-          (if (null ws-conn)
-            (progn (send reaper (WsReaperClosed (self))) 'bad-upgrade)
-            (progn (send reaper (WsReaperTrack (self) (wsconn-writer ws-conn) (wsconn-reader ws-conn)))
-                   (funcall handler ws-conn) (acr-ws-close ws-conn 1000 "") (send reaper (WsReaperClosed (self))) 'ok))))))
+    (let* (((me (pid WsConnReply)) (self))
+           (helper (spawn (lambda () (wss-handshake-actor cfd cert-der priv-seed opts me)) nil))
+           (_lk (sup/link helper))
+           (ws-conn (recv-match ((WsUpgraded c) c))))
+      (if (null ws-conn)
+        (progn (send reaper (WsReaperClosed (self))) 'bad-upgrade)
+        (progn (send reaper (WsReaperTrack (self) (wsconn-writer ws-conn) (wsconn-reader ws-conn)))
+               (funcall handler ws-conn) (acr-ws-close ws-conn 1000 "") (send reaper (WsReaperClosed (self))) 'ok))))
 
   ;; Start a supervised green-actor WSS server on port (0 = ephemeral) with custom WsOpts.
   (def (acr-wss-serve-opts r !e) ((port i64) (cert-der str) (priv-seed str)

@@ -2095,7 +2095,7 @@ These cryptographic primitives are implemented in Alien-S runtime IR, verified i
 - **[`secret-slot-from-bytes`](../src/air/rt/xa_air_rt_w1_data_siv.aln#L216):**
   - **Signature:** `(secret-slot-from-bytes s)`
   - **Cap:** `pure`
-  - **Description:** Copy a `1..96`-byte key string into a non-moving `512 KiB` (`4,096 x 128 B`, `MADV_DONTDUMP` + `MADV_WIPEONFORK`) slab slot protected by a CAS spinlock, returning an opaque generation-checked fixnum handle.
+  - **Description:** Copy a `1..96`-byte key string into a non-moving `32 MiB` demand-paged (`262,144 x 128 B`; `4,096` slots on wasm32, `MADV_DONTDUMP` + `MADV_WIPEONFORK`) slab slot protected by a CAS spinlock, returning an opaque generation-checked fixnum handle.
 - **[`secret-slot-from-ffi`](../src/air/rt/xa_air_rt_w1_data_siv.aln#L218):**
   - **Signature:** `(secret-slot-from-ffi p n)`
   - **Cap:** `!ffi`

@@ -105,13 +105,13 @@
 
   ;; Number of the newest key slot. Slots are numbered in the order of their creation.
   (def- slot-mark () -> i64
-    (let ((h (secret-slot-from-bytes "mark"))) (secret-slot-wipe! h) (fxshr h 12)))
+    (let ((h (secret-slot-from-bytes "mark"))) (secret-slot-wipe! h) (fxshr h 18)))
 
   ;; Number of key slots numbered from g to end that are in use. A handle is the number of a slot and its place in the table.
   (def- slots-between ((g i64) (end i64) (place i64) (n i64)) -> i64
     (cond ((fx> g end) n)
-          ((fx>= place 4096) (slots-between (fx+ g 1) end 0 n))
-          (t (slots-between g end (fx+ place 1) (if (secret-slot-live-p (fx+ (fxshl g 12) place)) (fx+ n 1) n)))))
+          ((fx>= place 262144) (slots-between (fx+ g 1) end 0 n))
+          (t (slots-between g end (fx+ place 1) (if (secret-slot-live-p (fx+ (fxshl g 18) place)) (fx+ n 1) n)))))
 
   ;; Number of key slots that a client uses, of those from index i of hs on, which begins with its cipher.
   (def- own-slots ((hs (tuple i64 i64 i64 i64 i64)) (i i64)) -> i64

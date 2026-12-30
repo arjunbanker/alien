@@ -640,7 +640,7 @@
         '(($x8 (hdr (call "rt_w1d_sslot_hdr") tbl ($x6 hdr 8) ctbl ($x6 hdr 32) i 0)
             ($x12 ctbl (progn ($x3 (i64->ptr hdr) 32 0 40 0) (call-void "rt_pal_munmap_raw" ctbl 524288)))
             (if (!= tbl 0)
-              (while (< i 4096)
+              (while (< i (call "rt_w1d_sslot_cap"))
                 ($x9 (sp (+ tbl (shl i 7)))
                   ($x12 (and ($x6 sp 112) 1)
                     (progn (memset (i64->ptr sp) (trunc i8 0) 112) ($x45 sp 112 (+ ($x6 sp 112) 1)))))

@@ -452,7 +452,7 @@
 
   ;; Wipe one optional input key through be, then its SecretSlot directly: be cannot erase a slot from another backend.
   ;; Both wipes ignore empty and already wiped handles. The second is also safe for boxed Wasm keys, which all have id 1:
-  ;; a slot id is (generation << 12) | index and generations start at 1, so live ids start at 4096. Id 1 would be
+  ;; a slot id is (generation << 18) | index and generations start at 1, so live ids start at 262144. Id 1 would be
   ;; generation 0, which secret-slot-wipe! ignores.
   (def- wipe-opt-key! ((be SealBackend) (k (? SealKey))) -> bool
     (if (null k)
